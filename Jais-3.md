@@ -12,7 +12,7 @@
 - 模型文件 `python/sglang/srt/models/xllm.py` 不需要改。改动只在 `layers/mova.py`：NPU 上 `Tensor.is_cuda` 被 torch_npu 别名成真，两处设备分支误入 CUDA 融合路径，加了 NPU 分支。
 - 新增 4 个 NPU 注册精度用例（基于上游 `GSM8KAscendMixin`）、4 个权重路径常量、支持列表 4 行。
 - 32B / 375B-A23B 未运行（权重未下载 / 本机显存不够）。
-- 代码在开发仓 `/workspace/jais3/sglang` 未提交；PR 等账户确定后再开。
+- 代码已通过 GitHub API 推到 `jiejie586/sglang:jais-3-npu-support`（commit `bf1928c5`，基于上游 main `4a2dd7d`），draft PR https://github.com/sgl-project/sglang/pull/58066 。
 
 ## 2. 环境与软件栈
 
@@ -178,11 +178,11 @@ cookbook 评测协议（与上游 `docs/cookbook/autoregressive/IFM/Jais-3.mdx` 
 | 验收项 | 状态 | 说明 |
 |---|---|---|
 | AC1 精度对齐 ModelScope / GPU | 满足（A2） | 4.1：四个变体 cookbook 协议全量 1319，与 H100 最大差 0.61 pp |
-| AC2 精度报告 | 满足 | 本文；PR 描述草稿 `output/pr_description_draft.md` |
+| AC2 精度报告 | 满足 | 本文；PR 正文（英文）随 PR 发布 |
 | AC3 NPU 测试用例 | 满足 | 4 个注册用例（第 8 节），本机全部通过（4.2） |
 | AC4 复现脚本 | 满足 | 第 10 节；`scripts/run_sgleval_gsm8k.sh`、`scripts/run_registered_test.sh` |
 | AC5 A3 验证 | 未做 | 本机是 A2（910B3）；A3 需在上游 CI 或 A3 机器上跑注册用例 |
-| AC6 合入上游 main | 未做 | 等账户确定后开 draft PR |
+| AC6 合入上游 main | 待评审 | draft PR https://github.com/sgl-project/sglang/pull/58066 （账户 jiejie586，分支 `jais-3-npu-support`，commit `bf1928c5`，基于上游 main `4a2dd7d`） |
 
 ## 10. 复现步骤
 
@@ -236,4 +236,5 @@ logprob 对拍（可选）：服务加 `SGLANG_ENABLE_FAST_INPUT_LOGPROBS=0` 启
 | eager / ACLGraph 对照 | `output/sgleval_eager_vs_aclgraph_0.9b.json`、`output/sgleval_eager200/` |
 | MoVA logprob 三方 | `output/mova_logprob_three_way_fp32npu.json`、`output/mova_hf_fp32_npu4.npz`、`output/mova_dump_bf16_npu/` |
 | MoVA 算子核对 | `logs/check_mova_router.log`、`logs/check_mova_routed_linear.log` |
-| PR / 评论草稿 | `output/pr_description_draft.md`、`output/issue_comment_draft.md` |
+| PR | https://github.com/sgl-project/sglang/pull/58066 （draft）；正文 `/workspace/jais3/pr/PR_description.md`，commit message `/workspace/jais3/pr/COMMIT_MSG.txt`，资源分支 `jiejie586/sglang:pr-assets/1458` |
+| issue 评论 | `output/issue_1458_comment.md`（定稿；早期的 `pr_description_draft.md`、`issue_comment_draft.md` 已作废） |
