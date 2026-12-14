@@ -1,0 +1,17 @@
+{
+  "test_file": "test/registered/npu/llm_models/test_npu_jais_3_0_9b.py",
+  "model_path": "/workspace/jais3/models/Jais-3-0.9B",
+  "base_url": "http://127.0.0.1:31000",
+  "device": "0",
+  "server": "sglang serve --model-path /workspace/jais3/models/Jais-3-0.9B --trust-remote-code --mem-fraction-static 0.8 --attention-backend ascend --disable-decode-cuda-graph --disable-prefill-cuda-graph --dtype bfloat16 --device npu --host 127.0.0.1 --port 31000",
+  "client": "few_shot_gsm8k",
+  "accuracy": 0.39,
+  "accuracy_threshold": 0.3,
+  "output_throughput": 511.14776325248414,
+  "latency": 36.5393362599425,
+  "error": null,
+  "tests_run": 1,
+  "passed": true,
+  "elapsed_s": 98.1,
+  "finished_at": "2026-12-14 13:55:32"
+}
