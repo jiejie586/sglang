@@ -69,10 +69,10 @@ cookbook 评测协议（与上游 `docs/cookbook/autoregressive/IFM/Jais-3.mdx` 
 | `test_npu_jais_3_0_9b.py` | 0.30 | 0.43 / 0.38 / 0.405 / 0.39 | eager，TP=1 | `output/registered/0_9b_result.json`（0.43，110.7 s，381.6 tok/s）；0.38 见 `logs/registered_gsm8k_completions_200.log`；0.405 / 0.39 见 `output/registered/0_9b_screenshot_result.json` 与 `logs/registered_test_0_9b_screenshot*.log`（0.39 那次在另一台容器的终端上跑，98.1 s，511.1 tok/s） |
 | `test_npu_jais_3_3_7b.py` | 0.70 | 0.815 / 0.795 | eager，TP=1 | `output/registered/3_7b_result.json`（0.795，123.3 s，401.2 tok/s） |
 | `test_npu_jais_3_7b.py` | 0.80 | 0.895 / 0.90 | eager，TP=1 | `output/registered/7b_result.json`（0.90，140.2 s，358.7 tok/s） |
-| `test_npu_jais_3_mova_36b_a4b.py` | 0.80 | 0.88 | eager，TP=2，设备 5,6 | `output/registered/mova_result.json`（103.2 s，136.2 tok/s，总耗时 224.6 s） |
+| `test_npu_jais_3_mova_36b_a4b.py` | 0.80 | 0.88 / 0.905 | eager，TP=2，设备 5,6 | `output/registered/mova_result.json`（103.2 s，136.2 tok/s，总耗时 224.6 s）；0.905 见 `output/registered/mova_result_review_rerun.json`（98.4 s，144.1 tok/s，总耗时 219.8 s，评审返工后重跑） |
 
 - 这个口径是 5-shot completion + 512 token 上限，分数比 cookbook 协议低很多（0.9B 0.43 对 83.93%），原因是输出在思考段里就被截断。它只用于 CI 回归，不代表模型能力；两种口径不互相替代。
-- 阈值按两次实测留余量：0.9B 0.30（实测最低 0.38）、3.7B 0.70（0.795）、7B 0.80（0.895）、MoVA 0.80（0.88，一次实测）。
+- 阈值按两次实测留余量：0.9B 0.30（实测最低 0.38）、3.7B 0.70（0.795）、7B 0.80（0.895）、MoVA 0.80（0.88 / 0.905）。
 - greedy 输出随批次组成变化（`enable_deterministic_inference=False`），同题两次运行答案可能不同，分数有运行间波动。
 - 3.7B / 7B 第一次运行吞吐只有 65.7 / 67.2 tok/s，第二次 401.2 / 358.7 tok/s，差 5 倍，原因没查（设备上没有本任务的其他进程，可能是同机其他负载）。
 
@@ -157,11 +157,13 @@ cookbook 评测协议（与上游 `docs/cookbook/autoregressive/IFM/Jais-3.mdx` 
 
 ## 8. 代码改动清单
 
-开发仓 `/workspace/jais3/sglang`，基线上游 main 4a2dd7d，全部未提交。lint：`scripts/lint/check_registered_tests.py`、`scripts/lint/check_no_registered_tests_in_package.py` 退出码 0，`ci_register.ut_parse_one_file` 四个用例通过，black / isort 无改动。
+开发仓 `/workspace/jais3/sglang`，基线上游 main 4a2dd7d；已随 PR 提交（bf1928c5），评审返工提交 ce8cb082。lint：`scripts/lint/check_registered_tests.py`、`scripts/lint/check_no_registered_tests_in_package.py` 退出码 0，`ci_register.ut_parse_one_file` 四个用例通过，black / isort 无改动。
 
 | 文件 | 改动 |
 |---|---|
-| `python/sglang/srt/layers/mova.py`（+76 / −7） | ① `mova_router_topk`：融合 top-k 分支加 `not _is_npu` 条件，NPU 走 torch 原生分支（原来在 NPU 上进 CUDA 分支，`topk_sigmoid` 未定义 NameError）。② 新增 `_routed_linear_npu_chunk`，`routed_linear` 开头按 `_is_npu` 选分支：`selected_experts` 展平 → `torch.sort` → `torch.searchsorted` 得每个专家累计行数 → `index_select` 按专家序 gather → `torch.ops.npu.npu_grouped_matmul(x, weight.transpose(1,2), split_item=2, group_list_type=0, group_type=0, group_list, output_dtype)` → `index_select` 还原 `[tokens, top_k]` 顺序 → `F.silu` → 乘路由权重对 top_k 求和；按 8192 token 分块。原来 NPU 上误入 `_routed_linear_cuda_chunk`（`sgl_moe_align_block_size` 未定义 NameError）。 |
+| `python/sglang/srt/layers/mova.py`（+74 / −7） | ① `mova_router_topk`：融合 top-k 分支改为按 `router_logits.device.type == "cuda"` 判断，NPU 走 torch 原生分支（原来用 `is_cuda`，torch_npu 把它别名成 `is_npu`，NPU 上误入 CUDA 分支，`topk_sigmoid` 未定义 NameError）。② 新增 `_routed_linear_npu_chunk`，`routed_linear` 按 `hidden_states.device.type` 分发（NPU → NPU 分块，CUDA → 原分块，其余 → 参考实现）：`selected_experts` 展平 → `torch.sort` → `torch.searchsorted` 得每个专家累计行数 → `index_select` 按专家序 gather → `torch.ops.npu.npu_grouped_matmul(x, weight.transpose(1,2), split_item=2, group_list_type=0, group_type=0, group_list, output_dtype)` → `index_copy_` 还原 `[tokens, top_k]` 顺序 → `F.silu` → 乘路由权重对 top_k 求和；按 8192 token 分块。原来 NPU 上误入 `_routed_linear_cuda_chunk`（`sgl_moe_align_block_size` 未定义 NameError）。 |
+| `test/registered/kernels/ops/moe/test_mova_routed_linear_npu.py`（新，评审返工） | 3 token、chunk 补丁成 2、top-k 2、一个专家未被选中，`routed_linear` 对 `routed_linear_reference`（rtol/atol 2e-2）；NPU 进程里 CPU 张量走参考实现。suite `extra-b-test-1-npu-a3` |
+| `test/registered/kernels/ops/moe/test_mova_routed_linear.py`（+42，评审返工） | 同样的不完整 chunk 用例，CUDA 侧；本机无 GPU 未跑，靠上游 CI |
 | `python/sglang/test/ascend/test_ascend_utils.py`（+6） | `JAIS_3_0_9B_WEIGHTS_PATH`、`JAIS_3_3_7B_WEIGHTS_PATH`、`JAIS_3_7B_WEIGHTS_PATH`、`JAIS_3_MOVA_36B_A4B_WEIGHTS_PATH` |
 | `test/registered/npu/llm_models/test_npu_jais_3_0_9b.py`（新） | `TestJais3_0_9B(GSM8KAscendMixin)`，accuracy 0.30，`--dtype bfloat16`，suite `full-test-1-npu-a3`，est_time 400，nightly |
 | `test/registered/npu/llm_models/test_npu_jais_3_3_7b.py`（新） | accuracy 0.70，其余同上 |
@@ -231,10 +233,26 @@ logprob 对拍（可选）：服务加 `SGLANG_ENABLE_FAST_INPUT_LOGPROBS=0` 启
 | GSM8K 门槛（skill 脚本） | `output/gsm8k_accuracy_result.json`（10 题，0.600） |
 | 功能矩阵 / 容量 | `output/test_result.json`、`output/test_report.md` |
 | cookbook 全量评测 | `output/sgleval/`、`output/sgleval_3.7b/`、`output/sgleval_7b/`、`output/sgleval_mova/` 下 `*/metrics.json` |
-| 注册用例 | `output/registered/{0_9b,3_7b,7b,mova}_result.json`、`output/registered/0_9b_screenshot_result.json`、`logs/registered_test_*_local*.log`、`logs/registered_test_0_9b_screenshot.log` |
+| 注册用例 | `output/registered/{0_9b,3_7b,7b,mova}_result.json`、`output/registered/mova_result_review_rerun.json`（评审返工后重跑）、`output/registered/0_9b_screenshot_result.json`、`logs/registered_test_*_local*.log`、`logs/registered_test_0_9b_screenshot.log` |
 | 截图（skill 使用记录） | `output/screenshots/01_step8_gate_and_state.png`（Step 8 门禁 + adapter_state）、`output/screenshots/02_registered_test_0_9b_result.png`（注册用例结果，0.39） |
 | eager / ACLGraph 对照 | `output/sgleval_eager_vs_aclgraph_0.9b.json`、`output/sgleval_eager200/` |
 | MoVA logprob 三方 | `output/mova_logprob_three_way_fp32npu.json`、`output/mova_hf_fp32_npu4.npz`、`output/mova_dump_bf16_npu/` |
 | MoVA 算子核对 | `logs/check_mova_router.log`、`logs/check_mova_routed_linear.log` |
-| PR | https://github.com/sgl-project/sglang/pull/58066 （ready for review）；正文 `/workspace/jais3/pr/PR_description.md`，commit message `/workspace/jais3/pr/COMMIT_MSG.txt`，资源分支 `jiejie586/sglang:pr-assets/1458` |
+| PR | https://github.com/sgl-project/sglang/pull/58066 （ready for review，评审第 1 轮已返工）；正文 `/workspace/jais3/pr/PR_description.md`，commit message `/workspace/jais3/pr/COMMIT_MSG.txt`（首提交）和 `MSG_review1.txt`（返工提交），资源分支 `jiejie586/sglang:pr-assets/1458`；推送记录 `output/pr_result.json`、`output/pr_review1_push.json` |
 | issue 评论 | `output/issue_1458_comment.md`（定稿；早期的 `pr_description_draft.md`、`issue_comment_draft.md` 已作废） |
+
+## 12. 评审记录
+
+### 第 1 轮（2026-12-17）
+
+三条行内评论，都在 `python/sglang/srt/layers/mova.py`，已按意见改完并推送（提交 ce8cb082，PR 变为 2 个提交、9 个文件）：
+
+| 评论人 | 位置 | 意见 | 处理 |
+|---|---|---|---|
+| wutaosang | `routed_linear` 分发 | 用进程级 `_is_npu` 判断，NPU 进程里的 CPU 张量会进 `npu_grouped_matmul`，建议按 `hidden_states.device.type` | 改为按张量设备分发；`mova_router_topk` 同步改为 `router_logits.device.type == "cuda"`，文件里不再有 `_is_npu`。本机复现过原问题：CPU 张量报 `Could not run 'npu::npu_grouped_matmul' with arguments from the 'CPU' backend` |
+| hanwlax | 路由顺序恢复 | 用 `index_copy_(0, sort_order, projected)` 代替逆排列 + arange | 采纳；910B3 上 bf16 / fp16 与原写法逐位相同。输出用 `torch.empty(shape, dtype, device)` 而不是 `empty_like`，后者作用于 grouped matmul 输出会触发 torch_npu 内部格式警告 |
+| hanwlax | 分块循环 | 加单测：3 token、chunk 补丁成 2、top-k 2、一个专家未用，对 `routed_linear_reference` | 新增 `test_mova_routed_linear_npu.py`（含 CPU 回退用例），CUDA 文件同步加同一用例 |
+
+验证：新 NPU 单测 2 条通过（设备 0）；CUDA 用例本机无 GPU 未跑；MoVA 注册用例重跑 0.905（阈值 0.80），结果 `output/registered/mova_result_review_rerun.json`。lint（ruff / ruff format / isort / black / py_compile）全过。
+
+回复：GitHub 的线程回复接口（REST 与 GraphQL）对已 outdated 的线程返回 500，改为在 PR 对话里发一条评论逐人 @ 回复：https://github.com/sgl-project/sglang/pull/58066#issuecomment-7812062757 。
